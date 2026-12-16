@@ -1,0 +1,41 @@
+# 放在 GitHub 仓库的 .github/workflows/pool-sync.yml
+# 作用：GitHub 的机器抓 onshopbb 的共享 ID，推给我们的站点（不依赖你的电脑）
+#
+# 需要：仓库 Settings → Secrets and variables → Actions → New repository secret
+#   Name: POOL_TOKEN   Value: 服务器 data/poolsync.json 里的 token
+name: pool-sync
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"      # 每 10 分钟（GitHub 可能延后几分钟）
+  workflow_dispatch: {}
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: fetch onshopbb and push to server
+        env:
+          POOL_TOKEN: ${{ secrets.POOL_TOKEN }}
+          SERVER: http://101.251.162.85:8080
+        run: |
+          set -e
+          curl -sS --max-time 60 \
+            -H 'Referer: https://onshopbb.com/user/index/share' \
+            -H 'Accept: application/json' \
+            -H 'User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' \
+            https://onshopbb.com/tools/indoorid/index.php -o /tmp/acc.json
+          python3 - <<'PY'
+          import json, os, urllib.request
+          d = json.load(open('/tmp/acc.json', encoding='utf-8'))
+          rows = d.get('accounts') if isinstance(d, dict) else d
+          print('账号数:', len(rows or []))
+          body = json.dumps({"accounts": rows}).encode('utf-8')
+          req = urllib.request.Request(
+              os.environ['SERVER'].rstrip('/') + '/api/poolsync/push',
+              data=body,
+              headers={'Content-Type': 'application/json',
+                       'X-Pool-Token': os.environ['POOL_TOKEN'],
+                       'X-Requested-With': 'shadowcat-admin'})
+          print(urllib.request.urlopen(req, timeout=60).read().decode('utf-8')[:300])
+          PY
