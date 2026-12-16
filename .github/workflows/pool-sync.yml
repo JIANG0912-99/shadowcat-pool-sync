@@ -1,6 +1,7 @@
 # 放在 GitHub 仓库的 .github/workflows/pool-sync.yml
 # 作用：GitHub 的机器抓 onshopbb 的共享 ID → 写到 Gitee 的 pool.json（101 服务器每 10 分钟去 Gitee 拉）
 # 为什么绕 Gitee：101 机房挡住境外入站（GitHub→101 全超时），101 出站也到不了 GitHub；但双方都能访问 gitee.com
+# 注意：gitee 从 GitHub runner 访问很慢（TLS 握手常超时），所以每一步都带重试
 # 需要：仓库 Settings → Secrets and variables → Actions → New repository secret
 #   Name: GITEE_TOKEN   Value: Gitee 私人令牌（projects 权限）
 name: pool-sync
@@ -13,6 +14,7 @@ on:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: fetch onshopbb and write to gitee
         env:
@@ -25,31 +27,52 @@ jobs:
             -H 'User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' \
             https://onshopbb.com/tools/indoorid/index.php -o /tmp/acc.json
           python3 - <<'PY'
-          import json, os, time, base64, urllib.request
+          import json, os, time, base64, urllib.request, urllib.error
+
           TK = os.environ['GITEE_TOKEN']
           API = 'https://gitee.com/api/v5/repos/jiang0912/shadowcat-pool-sync/contents/pool.json'
+
+          def call(method, url, payload=None, timeout=60, tries=6):
+              data = json.dumps(payload).encode('utf-8') if payload is not None else None
+              last = None
+              for i in range(tries):
+                  try:
+                      req = urllib.request.Request(url, data=data, method=method,
+                                                   headers={'Content-Type': 'application/json',
+                                                            'User-Agent': 'shadowcat-pool-sync'})
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          return r.status, r.read().decode('utf-8', 'replace')
+                  except urllib.error.HTTPError as e:
+                      if e.code in (404, 422):
+                          return e.code, e.read().decode('utf-8', 'replace')
+                      last = e
+                  except Exception as e:                     # noqa: BLE001
+                      last = e
+                  print('  retry %d/%d: %s' % (i + 1, tries, last))
+                  time.sleep(6)
+              raise last
+
           d = json.load(open('/tmp/acc.json', encoding='utf-8'))
           rows = d.get('accounts') if isinstance(d, dict) else d
           rows = rows or []
           print('账号数:', len(rows))
           body = json.dumps({"time": int(time.time()), "accounts": rows}, ensure_ascii=False).encode('utf-8')
-          b64 = base64.b64encode(body).decode()
+
+          st, txt = call('GET', API + '?access_token=' + TK)
           sha = None
-          try:
-              r = urllib.request.urlopen(API + '?access_token=' + TK, timeout=30)
-              sha = json.load(r).get('sha')
-              print('existing sha:', sha)
-          except Exception as e:
-              print('no existing file:', e)
-          payload = {'access_token': TK, 'content': b64, 'branch': 'master',
-                     'message': 'update pool.json'}
+          if st == 200:
+              sha = json.loads(txt).get('sha')
+          print('GET:', st, 'sha=', sha)
+
+          payload = {'access_token': TK, 'content': base64.b64encode(body).decode(),
+                     'branch': 'master', 'message': 'update pool.json %d' % int(time.time())}
           if sha:
               payload['sha'] = sha
               method = 'PUT'
           else:
               method = 'POST'
-          req = urllib.request.Request(API, data=json.dumps(payload).encode('utf-8'),
-                                       headers={'Content-Type': 'application/json'}, method=method)
-          resp = urllib.request.urlopen(req, timeout=60)
-          print('gitee', method, ':', resp.status, resp.read().decode('utf-8')[:200])
+          st, txt = call(method, API, payload)
+          print('WRITE:', method, st, txt[:200])
+          if st not in (200, 201):
+              raise SystemExit('gitee write failed: %s %s' % (st, txt[:200]))
           PY
