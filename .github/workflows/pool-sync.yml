@@ -33,6 +33,7 @@ jobs:
           rows = rows or []
           print('账号数:', len(rows))
           body = json.dumps({"time": int(time.time()), "accounts": rows}, ensure_ascii=False).encode('utf-8')
+          b64 = base64.b64encode(body).decode()
           sha = None
           try:
               r = urllib.request.urlopen(API + '?access_token=' + TK, timeout=30)
@@ -40,12 +41,15 @@ jobs:
               print('existing sha:', sha)
           except Exception as e:
               print('no existing file:', e)
-          payload = {'access_token': TK, 'content': base64.b64encode(body).decode(),
+          payload = {'access_token': TK, 'content': b64, 'branch': 'master',
                      'message': 'update pool.json'}
           if sha:
               payload['sha'] = sha
+              method = 'PUT'
+          else:
+              method = 'POST'
           req = urllib.request.Request(API, data=json.dumps(payload).encode('utf-8'),
-                                       headers={'Content-Type': 'application/json'}, method='PUT')
+                                       headers={'Content-Type': 'application/json'}, method=method)
           resp = urllib.request.urlopen(req, timeout=60)
-          print('gitee put:', resp.status, resp.read().decode('utf-8')[:200])
+          print('gitee', method, ':', resp.status, resp.read().decode('utf-8')[:200])
           PY
