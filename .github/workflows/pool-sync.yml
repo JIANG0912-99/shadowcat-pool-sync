@@ -3,6 +3,7 @@
 #
 # 需要：仓库 Settings → Secrets and variables → Actions → New repository secret
 #   Name: POOL_TOKEN   Value: 服务器 data/poolsync.json 里的 token
+# 说明：8080 从境外连不上（机房/链路口径），所以站点 443 也开了反代（自签证书），这里走 443 并跳过证书校验
 name: pool-sync
 
 on:
@@ -17,7 +18,7 @@ jobs:
       - name: fetch onshopbb and push to server
         env:
           POOL_TOKEN: ${{ secrets.POOL_TOKEN }}
-          SERVER: http://101.251.162.85:8080
+          SERVER: https://101.251.162.85
         run: |
           set -e
           curl -sS --max-time 60 \
@@ -26,16 +27,17 @@ jobs:
             -H 'User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' \
             https://onshopbb.com/tools/indoorid/index.php -o /tmp/acc.json
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, ssl, urllib.request
           d = json.load(open('/tmp/acc.json', encoding='utf-8'))
           rows = d.get('accounts') if isinstance(d, dict) else d
           print('账号数:', len(rows or []))
           body = json.dumps({"accounts": rows}).encode('utf-8')
+          ctx = ssl._create_unverified_context()
           req = urllib.request.Request(
               os.environ['SERVER'].rstrip('/') + '/api/poolsync/push',
               data=body,
               headers={'Content-Type': 'application/json',
                        'X-Pool-Token': os.environ['POOL_TOKEN'],
                        'X-Requested-With': 'shadowcat-admin'})
-          print(urllib.request.urlopen(req, timeout=60).read().decode('utf-8')[:300])
+          print(urllib.request.urlopen(req, timeout=60, context=ctx).read().decode('utf-8')[:300])
           PY
