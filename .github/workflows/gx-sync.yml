@@ -121,7 +121,13 @@ jobs:
           st, txt = call('GET', API + '?access_token=' + TK)
           sha = None
           if st == 200:
-              sha = json.loads(txt).get('sha')
+              try:
+                  jj = json.loads(txt)
+                  if isinstance(jj, dict):
+                      sha = jj.get('sha')
+              except Exception:
+                  sha = None
+          print('existing sha:', sha)
           payload = {'access_token': TK, 'content': base64.b64encode(body).decode(),
                      'branch': 'master', 'message': 'update usid.json %d' % int(time.time())}
           if sha:
