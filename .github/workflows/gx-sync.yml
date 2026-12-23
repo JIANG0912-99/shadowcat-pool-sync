@@ -1,0 +1,136 @@
+# 放在 GitHub 仓库 .github/workflows/gx-sync.yml
+# 作用：GitHub 的机器每 5 分钟抓一次 gx 分享页 → 解析 window.accounts → 写 Gitee 的 usid.json
+#       101 的服务器每 60 秒去 Gitee 拉 usid.json 缓存起来（101 连不上 gx，但连得上 Gitee）
+# 源链接（后台保存「美区账号链接」时写进 Gitee 的 usid_src.json）
+name: gx-sync
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: gx-sync
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: fetch gx share page and write to gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, time, base64, urllib.request, urllib.error
+
+          TK = os.environ['GITEE_TOKEN']
+          BASE = 'https://gitee.com/api/v5/repos/jiang0912/shadowcat-pool-sync/contents/'
+          UA = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+                'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1')
+
+          def call(method, url, payload=None, timeout=60, tries=6):
+              data = json.dumps(payload).encode('utf-8') if payload is not None else None
+              last = None
+              for i in range(tries):
+                  try:
+                      req = urllib.request.Request(url, data=data, method=method,
+                                                   headers={'Content-Type': 'application/json',
+                                                            'User-Agent': 'shadowcat-gx-sync'})
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          return r.status, r.read().decode('utf-8', 'replace')
+                  except urllib.error.HTTPError as e:
+                      if e.code in (404, 422):
+                          return e.code, e.read().decode('utf-8', 'replace')
+                      last = e
+                  except Exception as e:
+                      last = e
+                  print('  retry %d/%d: %s' % (i + 1, tries, last))
+                  time.sleep(6)
+              raise last
+
+          # 1) 读 Gitee 上的源链接（后台保存 usidLink 时写入）
+          st, txt = call('GET', BASE + 'usid_src.json?access_token=' + TK)
+          if st != 200:
+              print('no usid_src.json yet:', st)
+              raise SystemExit(0)
+          src = json.loads(txt)
+          if isinstance(src, dict) and src.get('encoding') == 'base64':
+              src = json.loads(base64.b64decode(src['content']).decode('utf-8', 'replace'))
+          url = (src or {}).get('url') or ''
+          print('source url:', url)
+          if not url.startswith('http'):
+              print('bad source url')
+              raise SystemExit(0)
+
+          # 2) 抓页面
+          req = urllib.request.Request(url, headers={
+              'User-Agent': UA,
+              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              'Accept-Language': 'zh-CN,zh;q=0.9',
+          })
+          with urllib.request.urlopen(req, timeout=60) as r:
+              html = r.read().decode('utf-8', 'replace')
+          print('html len:', len(html))
+
+          # 3) 解析 window.accounts = [...] 的数组（做括号匹配，避免被字符串里的括号骗到）
+          def js_array_after(text, marker):
+              i = text.find(marker)
+              if i < 0:
+                  return None
+              j = text.find('=', i)
+              k = text.find('[', j) if j >= 0 else -1
+              if k < 0:
+                  return None
+              depth = 0
+              in_str = None
+              esc = False
+              for p in range(k, min(len(text), k + 400000)):
+                  ch = text[p]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif ch == '\\':
+                          esc = True
+                      elif ch == in_str:
+                          in_str = None
+                  else:
+                      if ch in '"\'`':
+                          in_str = ch
+                      elif ch == '[':
+                          depth += 1
+                      elif ch == ']':
+                          depth -= 1
+                          if depth == 0:
+                              return json.loads(text[k:p + 1])
+              return None
+
+          accounts = js_array_after(html, 'window.accounts')
+          if accounts is None:
+              print('accounts not found (maybe page changed / blocked)')
+              raise SystemExit(0)
+          me = re.search(r"window\.expire_time\s*=\s*['\"]([^'\"]*)['\"]", html)
+          expire = me.group(1) if me else ''
+          print('accounts:', len(accounts), 'expire:', expire)
+
+          # 4) 写 Gitee usid.json
+          body = json.dumps({"time": int(time.time()), "url": url, "expire_time": expire,
+                             "accounts": accounts}, ensure_ascii=False).encode('utf-8')
+          API = BASE + 'usid.json'
+          st, txt = call('GET', API + '?access_token=' + TK)
+          sha = None
+          if st == 200:
+              sha = json.loads(txt).get('sha')
+          payload = {'access_token': TK, 'content': base64.b64encode(body).decode(),
+                     'branch': 'master', 'message': 'update usid.json %d' % int(time.time())}
+          if sha:
+              payload['sha'] = sha
+              method = 'PUT'
+          else:
+              method = 'POST'
+          st, txt = call(method, API, payload)
+          print('WRITE:', method, st, txt[:200])
+          if st not in (200, 201):
+              raise SystemExit('gitee write failed: %s %s' % (st, txt[:200]))
+          PY
