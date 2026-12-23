@@ -1,0 +1,16 @@
+name: probe-gx
+on:
+  workflow_dispatch: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: curl gx
+        run: |
+          code=$(curl -sSL --max-time 45 -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' -o /tmp/gx.html -w '%{http_code}' https://gx.ididh.com/h/mvgadotuu0z5 || true)
+          echo HTTP=$code
+          wc -c /tmp/gx.html || true
+          head -c 400 /tmp/gx.html || true
+          echo
+          grep -c 'window.accounts' /tmp/gx.html || true
